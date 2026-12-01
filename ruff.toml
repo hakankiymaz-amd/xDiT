@@ -7,3 +7,5 @@ ignore = ["E501"]
 [lint.per-file-ignores]
 "tests/**/*.py" = ["E402"]
 "xfuser/envs.py" = ["E722", "F401"]
+# Vendored MAGI-2 code keeps its upstream layout: imports sit mid-module in several files.
+"xfuser/model_executor/models/magi2/**" = ["E402"]

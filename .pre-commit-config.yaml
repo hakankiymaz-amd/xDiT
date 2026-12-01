@@ -30,4 +30,6 @@ repos:
         language: python
         additional_dependencies: [pymarkdownlnt==0.9.41]
         types: [markdown]
+        # Model prompt templates are input to the model, not documentation.
+        exclude: ^xfuser/model_executor/models/magi2/prompt_enhancement/prompts/
         args: [--config, .pymarkdown.json, --strict-config, scan]

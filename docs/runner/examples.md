@@ -115,6 +115,37 @@ torchrun --nproc_per_node=8 -m xfuser.runner \
     --use_parallel_vae
 ```
 
+## Text-to-video (MAGI-2-preview)
+
+MAGI-2-preview generates 10-second clips of 125 frames at 12.5 fps. It takes one
+prompt and an optional first-frame image. The runner does not download weights:
+get `sand-ai/MAGI-2-preview` (about 307 GB) and set `MAGI2_CKPT_ROOT` to the
+directory that contains `preview/`. Install the extra first with
+`pip install -e ".[magi2]"`.
+
+```bash
+export MAGI2_CKPT_ROOT=/path/to/MAGI-2-preview
+
+torchrun --nproc_per_node=8 -m xfuser.runner \
+    --model sand-ai/MAGI-2-preview \
+    --prompt "A red fox runs across fresh snow at sunrise, soft morning light, gentle camera pan." \
+    --height 256 \
+    --width 448 \
+    --ulysses_degree 8 \
+    --attention_backend aiter \
+    --seed 42
+```
+
+- MAGI-2 needs an attention backend with attention-sink support: `aiter` on AMD
+  Instinct, `flash_4` on Blackwell, or `flash_3` on Hopper. The runner rejects any
+  other backend.
+- `--ulysses_degree` must divide 24, the number of attention heads.
+- Height and width must be multiples of 16. Their product must not exceed
+  896 x 512. Larger sizes need the refiner, which this runner does not drive yet.
+- `--num_frames`, if set, must be 125. Do not pass `--use_torch_compile`: MAGI-2
+  compiles itself with MagiCompiler when it is installed, and runs eagerly without it.
+- With `--input_images`, pass one image. It becomes the first frame.
+
 <a id="amd-hardware-examples"></a>
 
 ## Hardware recipes

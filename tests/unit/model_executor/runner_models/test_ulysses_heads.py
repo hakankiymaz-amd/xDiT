@@ -4,6 +4,7 @@ import pytest
 
 from xfuser import xFuserArgs
 from xfuser.model_executor.models.runner_models.base_model import MODEL_REGISTRY
+from xfuser.model_executor.models.runner_models.magi2 import xFuserMagi2PreviewModel
 from xfuser.model_executor.models.runner_models.z_image import xFuserZImageModel, xFuserZImageTurboModel
 
 
@@ -12,6 +13,15 @@ def _single_process(monkeypatch):
     monkeypatch.setenv("RANK", "0")
     monkeypatch.setenv("WORLD_SIZE", "1")
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+
+
+def _attention_backend(model_class):
+    if model_class.capabilities.supports_sparse_attention_backends:
+        return "FLEX_BLOCK_ATTN"
+    if model_class is xFuserMagi2PreviewModel:
+        # MAGI-2 needs attention-sink support, which SDPA does not have.
+        return "AITER"
+    return "SDPA"
 
 
 def _build(name, degree):
@@ -23,9 +33,7 @@ def _build(name, degree):
         xFuserArgs(
             model=name,
             ulysses_degree=degree,
-            attention_backend="FLEX_BLOCK_ATTN"
-            if model_class.capabilities.supports_sparse_attention_backends
-            else "SDPA",
+            attention_backend=_attention_backend(model_class),
             task=task,
         )
     )
