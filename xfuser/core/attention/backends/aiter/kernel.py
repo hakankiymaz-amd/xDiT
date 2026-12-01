@@ -9,6 +9,7 @@ from aiter import flash_attn_func, flash_attn_varlen_func
 from torch.library import custom_op
 
 from xfuser.core.attention.numerics.layout import from_bshd, pack_kv, to_bshd
+from xfuser.core.attention.numerics.sink import apply_sink_, learnable_sink, packed_sequences
 from xfuser.core.attention.spec import AttnCall
 
 # AITER FAv3 on gfx942 supports three different rounding modes:
@@ -103,8 +104,33 @@ def _varlen_fake(
 
 
 def aiter_attention(query, key, value, call: AttnCall):
-    """BSHD kernel; packs K/V when the model supplies varlen indices."""
+    """BSHD kernel; packs K/V when the model supplies varlen indices, and takes
+    packed sequences plus a learnable sink as described in numerics/sink.py.
+
+    The sink is folded in from the LSE rather than passed as AITER's sink_ptr:
+    not every route inside aiter.flash_attn_varlen_func reads sink_ptr, and the
+    gfx950 ASM kernel it would bypass is the fastest one."""
     q, k, v = to_bshd(query, key, value, contiguous=True)
+    sink = learnable_sink(call.attention_kwargs)
+    packed = packed_sequences(call.attention_kwargs, q)
+
+    if packed is not None:
+        _, seq_len, heads, head_dim = q.shape
+        out, lse = _varlen(
+            q.reshape(-1, heads, head_dim),
+            k.reshape(-1, *k.shape[2:]),
+            v.reshape(-1, *v.shape[2:]),
+            packed.cu_seqlens_q,
+            packed.cu_seqlens_k,
+            packed.max_seqlen_q,
+            packed.max_seqlen_k,
+            head_dim**-0.5,
+            call.dropout_p,
+            call.is_causal,
+        )
+        if sink is not None:
+            apply_sink_(out, lse, sink)
+        return from_bshd(out.view(1, seq_len, heads, -1)), lse.unsqueeze(0)
 
     if call.varlen is None:
         out, lse = _dense(q, k, v, call.dropout_p, call.is_causal)
@@ -125,4 +151,6 @@ def aiter_attention(query, key, value, call: AttnCall):
         out = p.unflatten(out)
         lse = lse.view(p.heads, p.batch, p.seq_len).permute(1, 0, 2).contiguous()
 
+    if sink is not None:
+        apply_sink_(out, lse, sink)
     return from_bshd(out), lse

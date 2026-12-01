@@ -28,6 +28,7 @@ SPECS = [
     Spec(
         AttentionBackendType.FLASH_3,
         impl=Impl("kernel:flash_3"),
+        sinks=True,
         ring=ALWAYS,
         requires=PLATFORM("cuda") & SYMBOL(_FA3) & SYMBOL(_FA3_VARLEN),
         accepts=ANY_CALL,
@@ -43,6 +44,7 @@ SPECS = [
     Spec(
         AttentionBackendType.FLASH_4,
         impl=Impl("kernel:flash_4"),
+        sinks=True,
         ring=NEVER,
         requires=PLATFORM("cuda") & SYMBOL(_FA4) & SYMBOL(_FA4_VARLEN),
         accepts=ANY_CALL,

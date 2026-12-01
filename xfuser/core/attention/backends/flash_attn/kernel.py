@@ -14,6 +14,7 @@ import os
 import torch
 
 from xfuser.core.attention.numerics.layout import from_bshd, pack_kv, to_bshd
+from xfuser.core.attention.numerics.sink import apply_sink_, learnable_sink, packed_sequences
 from xfuser.core.attention.requirements import resolve
 from xfuser.core.attention.spec import AttnCall
 
@@ -87,9 +88,29 @@ def flash_2(query, key, value, call: AttnCall):
 
 def flash_3(query, key, value, call: AttnCall):
     q, k, v = to_bshd(query, key, value, contiguous=True)
+    sink = learnable_sink(call.attention_kwargs)
+    packed = packed_sequences(call.attention_kwargs, q)
+
+    if packed is not None:
+        out, softmax_lse = FA3_VARLEN(
+            q.reshape(-1, *q.shape[2:]),
+            k.reshape(-1, *k.shape[2:]),
+            v.reshape(-1, *v.shape[2:]),
+            packed.cu_seqlens_q,
+            packed.cu_seqlens_k,
+            max_seqlen_q=packed.max_seqlen_q,
+            max_seqlen_k=packed.max_seqlen_k,
+            causal=call.is_causal,
+            return_attn_probs=True,
+        )
+        if sink is not None:
+            apply_sink_(out, softmax_lse, sink)
+        return from_bshd(out.view(*q.shape[:3], -1)), softmax_lse.unsqueeze(0)
 
     if call.varlen is None:
         out, softmax_lse = FA3(q, k, v, causal=call.is_causal, return_attn_probs=True)
+        if sink is not None:
+            apply_sink_(out, softmax_lse, sink)
     else:
         p = pack_kv(q, k, v, call.varlen)
         out, softmax_lse = FA3_VARLEN(
@@ -103,6 +124,8 @@ def flash_3(query, key, value, call: AttnCall):
             causal=call.is_causal,
             return_attn_probs=True,
         )
+        if sink is not None:
+            apply_sink_(out, softmax_lse, sink)
         out = p.unflatten(out)
 
     return from_bshd(out), softmax_lse
@@ -127,12 +150,44 @@ def flash_3_fp8(query, key, value, call: AttnCall):
     return from_bshd(out), softmax_lse
 
 
+def _sink_for_fa4(attention_kwargs, num_heads):
+    """FAv4 takes the sink natively, as bf16 (H,); it cannot hold several sink tokens."""
+    sink = (attention_kwargs or {}).get("learnable_sink")
+    if sink is None:
+        return {}
+    if sink.dim() == 2:
+        if sink.shape[0] != 1:
+            raise NotImplementedError(
+                f"FlashAttention-4 supports one sink token per head; got sink of shape {tuple(sink.shape)}."
+            )
+        sink = sink[0]
+    if sink.shape != (num_heads,):
+        raise ValueError(f"learnable_sink must have shape ({num_heads},), got {tuple(sink.shape)}.")
+    return {"learnable_sink": sink.detach().to(torch.bfloat16).contiguous()}
+
+
 @torch.compiler.disable  # FAv4 is not traceable
 def flash_4(query, key, value, call: AttnCall):
     q, k, v = to_bshd(query, key, value, contiguous=True)
+    sink_kwargs = _sink_for_fa4(call.attention_kwargs, q.shape[2])
+    packed = packed_sequences(call.attention_kwargs, q)
+
+    if packed is not None:
+        out, softmax_lse = FA4_VARLEN(
+            q.reshape(-1, *q.shape[2:]),
+            k.reshape(-1, *k.shape[2:]),
+            v.reshape(-1, *v.shape[2:]),
+            cu_seqlens_q=packed.cu_seqlens_q,
+            cu_seqlens_k=packed.cu_seqlens_k,
+            max_seqlen_q=packed.max_seqlen_q,
+            max_seqlen_k=packed.max_seqlen_k,
+            causal=call.is_causal,
+            **sink_kwargs,
+        )
+        return from_bshd(out.view(*q.shape[:3], -1)), softmax_lse
 
     if call.varlen is None:
-        out, softmax_lse = FA4(q, k, v, causal=call.is_causal)
+        out, softmax_lse = FA4(q, k, v, causal=call.is_causal, **sink_kwargs)
     else:
         p = pack_kv(q, k, v, call.varlen)
         out, softmax_lse = FA4_VARLEN(
@@ -144,6 +199,7 @@ def flash_4(query, key, value, call: AttnCall):
             max_seqlen_q=p.max_seqlen_q,
             max_seqlen_k=p.max_seqlen_k,
             causal=call.is_causal,
+            **sink_kwargs,
         )
         out = p.unflatten(out)
 

@@ -266,6 +266,11 @@ class Spec:
     # Applies attention_kwargs["attn_mask"] directly, independent of key packing.
     applies_attn_mask: bool = False
 
+    # The kernel honours packed varlen sequences and a learnable per-head
+    # attention sink (see numerics/sink.py). Read by models that need both,
+    # such as MAGI-2, to refuse a backend that would silently drop the sink.
+    sinks: bool = False
+
     # Which calls the kernel can serve -- head dim, causality, varlen packing,
     # dropout, self- vs cross-attention. Enforced by run() before dispatch, so
     # an unsupported call raises with a reason instead of computing something
